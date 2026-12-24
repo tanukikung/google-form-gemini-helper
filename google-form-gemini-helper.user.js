@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.3.1
-// @description  Fast Google Form helper for Android/Desktop: smart ranked Gemini cooldown routing (no ping), parallel chunking with live rendering, CoT steps, full question types + images, skips personal info fields, and never auto-submits.
+// @version      2.3.2
+// @description  Fast Google Form helper for Android/Desktop: smart ranked Gemini cooldown routing (no ping), parallel chunking with live rendering, shows answering model name, CoT steps, skips personal info fields, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -22,7 +22,7 @@
 
   try {
 
-  const SCRIPT_VERSION = '2.3.1';
+  const SCRIPT_VERSION = '2.3.2';
   const FALLBACK_MODELS = [
     'gemini-helium',
     'gemini-3.8-flash',
@@ -1180,8 +1180,11 @@
       chosenLabel = String(ans.textAnswer);
     }
 
+    const shortModel = (m) => String(m || '').replace(/^gemini-/i, '');
+
     // Add inline badge + recheck button
     const confLabel = conf === 'high' ? 'มั่นใจสูง' : conf === 'medium' ? 'ควรเช็ก' : 'ไม่มั่นใจ';
+    const modelTag = shortModel(ans._model);
     const imgIcon =
       q.imagesFailed > 0
         ? `⚠ รูปขาด ${q.imagesFailed}`
@@ -1197,7 +1200,7 @@
       text: 'เช็กซ้ำ',
     });
     const textSpan = el('span', {}, [
-      el('b', { text: `[${confLabel}${verifiedTag ? ' ' + verifiedTag : ''}]` }),
+      el('b', { text: `[${confLabel}${modelTag ? ' · ' + modelTag : ''}${verifiedTag ? ' ' + verifiedTag : ''}]` }),
       ` ${imgIcon ? imgIcon + ' | ' : ''}${reason}`,
     ]);
     badge.appendChild(textSpan);
@@ -1232,12 +1235,16 @@
     let low = 0;
     let imgs = 0;
     let firstRiskEl = null;
+    const usedModels = new Set();
+    const shortModel = (m) => String(m || '').replace(/^gemini-/i, '');
 
     const itemNodes = [];
     for (const q of lastQuestions) {
       const ans = lastResultsMap.get(q.id);
       if (!ans) continue;
-      const conf = normalizeConf(ans.confidence);
+      const indices = Array.isArray(ans.answerIndices) ? ans.answerIndices.map(Number) : [];
+      const hasSelection = indices.length > 0 || Boolean(String(ans.textAnswer || '').trim());
+      const conf = hasSelection ? normalizeConf(ans.confidence) : 'low';
       if (conf === 'high') high += 1;
       else if (conf === 'medium') {
         medium += 1;
@@ -1247,8 +1254,8 @@
         if (!firstRiskEl) firstRiskEl = q.badgeHost;
       }
       imgs += q.imagesSent;
+      if (ans._model) usedModels.add(shortModel(ans._model));
 
-      const indices = Array.isArray(ans.answerIndices) ? ans.answerIndices.map(Number) : [];
       const chosen =
         q.type === 'text'
           ? ans.textAnswer || ''
@@ -1257,7 +1264,8 @@
             : indices.map((i) => q.options[i] || `#${i + 1}`).join(', ');
 
       const dot = conf === 'high' ? '🟢' : conf === 'medium' ? '🟡' : '🔴';
-      const titleText = `${dot} ข้อ ${q.id + 1}: ${q.question.slice(0, 62)}${q.question.length > 62 ? '...' : ''}`;
+      const mTag = ans._model ? ` (${shortModel(ans._model)})` : '';
+      const titleText = `${dot} ข้อ ${q.id + 1}: ${q.question.slice(0, 56)}${q.question.length > 56 ? '...' : ''}${mTag}`;
       itemNodes.push(
         el('div', { className: 'gfh-item' }, [
           el('div', {
@@ -1276,11 +1284,13 @@
       );
     }
 
+    const modelsLabel = usedModels.size > 0 ? Array.from(usedModels).join(', ') : '';
     const statsBar = el('div', { className: 'gfh-stats' }, [
       el('span', { className: 'gfh-pill high', text: `🟢 ${high}` }),
       el('span', { className: 'gfh-pill medium', text: `🟡 ${medium}` }),
       el('span', { className: 'gfh-pill low', text: `🔴 ${low}` }),
       imgs > 0 ? el('span', { className: 'gfh-pill img', text: `📷 ${imgs} รูป` }) : null,
+      modelsLabel ? el('span', { className: 'gfh-pill img', text: `🤖 ${modelsLabel}` }) : null,
     ]);
 
     const toolbar = el('div', { className: 'gfh-toolbar' }, [
