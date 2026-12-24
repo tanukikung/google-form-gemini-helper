@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.1.1
+// @version      2.1.2
 // @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, cross-page context memory, confidence scoring, Gemini 3.8 Flash default, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -21,6 +21,8 @@
   'use strict';
 
   try {
+
+  const SCRIPT_VERSION = '2.1.2';
 
   // --- Config & Defaults ---
   const KEYS = {
@@ -452,11 +454,11 @@
         setVerifyModel(verifyInput.value);
         setAutoVerify(autoVerifyChk.checked);
         setCrossPage(crossPageChk.checked);
-        showMessage('บันทึกแล้ว', 'พร้อมใช้งาน v2.1.0! กดปุ่ม "AI หน้านี้" ได้เลยครับ', 'gfh-q-ans');
+        showMessage('บันทึกแล้ว', `พร้อมใช้งาน v${SCRIPT_VERSION}! กดปุ่ม "AI หน้านี้" ได้เลยครับ`, 'gfh-q-ans');
       },
     });
 
-    showPanel('ตั้งค่า Gemini Helper v2', [
+    showPanel(`ตั้งค่า Gemini Helper v${SCRIPT_VERSION}`, [
       el('div', { className: 'gfh-input-group' }, [
         el('label', { text: 'Gemini API Key (จาก aistudio.google.com)' }),
         keyInput,
