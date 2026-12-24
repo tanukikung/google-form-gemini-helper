@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.0.4
-// @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, batch chunking, auto-retry, cross-page context memory, confidence scoring, two-tier Gemini model verification, and never auto-submits.
+// @version      2.1.0
+// @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, cross-page context memory, confidence scoring, Gemini 3.8 Flash default, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -33,10 +33,10 @@
   };
 
   const DEFAULTS = {
-    modelPrimary: 'gemini-3.5-flash-lite',
+    modelPrimary: 'gemini-3.8-flash',
     modelVerify: 'gemini-3.8-flash',
     mode: 'select',
-    autoVerify: true,
+    autoVerify: false,
     crossPage: true,
   };
 
@@ -450,7 +450,7 @@
         setVerifyModel(verifyInput.value);
         setAutoVerify(autoVerifyChk.checked);
         setCrossPage(crossPageChk.checked);
-        showMessage('บันทึกแล้ว', 'พร้อมใช้งาน v2.0.2! กดปุ่ม "AI หน้านี้" ได้เลยครับ', 'gfh-q-ans');
+        showMessage('บันทึกแล้ว', 'พร้อมใช้งาน v2.1.0! กดปุ่ม "AI หน้านี้" ได้เลยครับ', 'gfh-q-ans');
       },
     });
 
