@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.1.0
+// @version      2.1.1
 // @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, cross-page context memory, confidence scoring, Gemini 3.8 Flash default, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -43,7 +43,7 @@
   const MAX_IMG_DIM = 1280;
   const IMG_JPEG_QUALITY = 0.82;
   const MAX_IMAGES_PER_CHUNK = 4;
-  const MAX_QUESTIONS_PER_CHUNK = 10;
+  const MAX_QUESTIONS_PER_CHUNK = 4;
   const MAX_RETRIES = 2;
 
   const getApiKey = () => GM_getValue(KEYS.api, '').trim();
@@ -143,9 +143,11 @@
       border: 1px solid #dadce0;
     }
     #gfh-panel {
-      width: min(94vw, 390px);
+      box-sizing: border-box;
+      width: min(calc(100vw - 24px), 380px);
       max-height: 60vh;
       overflow-y: auto;
+      overflow-wrap: anywhere;
       background: #fff;
       color: #202124;
       border-radius: 14px;
@@ -849,10 +851,43 @@
     return chunks;
   }
 
+  function parseJsonSafely(rawText) {
+    const cleaned = String(rawText || '')
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      const start = cleaned.indexOf('[');
+      const end = cleaned.lastIndexOf(']');
+      if (start !== -1 && end > start) {
+        return JSON.parse(cleaned.slice(start, end + 1));
+      }
+      throw new Error('JSON ไม่สมบูรณ์');
+    }
+  }
+
   // --- Gemini API Call with Auto-Retry ---
   function postGeminiRaw(model, parts, timeoutMs) {
     const apiKey = getApiKey();
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const responseSchema = {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          id: { type: 'INTEGER' },
+          steps: { type: 'STRING' },
+          answerIndices: { type: 'ARRAY', items: { type: 'INTEGER' } },
+          textAnswer: { type: 'STRING' },
+          confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+          reason: { type: 'STRING' },
+        },
+        required: ['id', 'steps', 'answerIndices', 'textAnswer', 'confidence', 'reason'],
+      },
+    };
 
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -863,7 +898,9 @@
           contents: [{ parts }],
           generationConfig: {
             temperature: 0.1,
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
+            responseSchema,
           },
         }),
         timeout: timeoutMs,
@@ -876,9 +913,20 @@
           }
           try {
             const data = JSON.parse(res.responseText);
-            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-            const cleaned = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-            resolve(JSON.parse(cleaned));
+            const candidate = data?.candidates?.[0];
+            if (candidate?.finishReason === 'MAX_TOKENS') {
+              const truncErr = new Error('คำตอบยาวเกินขีดจำกัด (MAX_TOKENS)');
+              truncErr.status = 500;
+              reject(truncErr);
+              return;
+            }
+            const resParts = candidate?.content?.parts || [];
+            const rawText = resParts
+              .filter((p) => !p.thought && typeof p.text === 'string')
+              .map((p) => p.text)
+              .join('')
+              .trim();
+            resolve(parseJsonSafely(rawText));
           } catch (err) {
             reject(new Error(`อ่านคำตอบ AI ไม่ได้: ${err.message}`));
           }
