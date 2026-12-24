@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.0.1
+// @version      2.0.2
 // @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, batch chunking, auto-retry, cross-page context memory, confidence scoring, two-tier Gemini model verification, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -346,89 +346,158 @@
   let lastQuestions = [];
   let lastResultsMap = new Map();
 
-  const escapeHtml = (str) =>
-    String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+  function el(tag, props, children) {
+    const node = document.createElement(tag);
+    if (props) {
+      for (const key of Object.keys(props)) {
+        const val = props[key];
+        if (key === 'className') node.className = val;
+        else if (key === 'text') node.textContent = val;
+        else if (key === 'style' && typeof val === 'object') Object.assign(node.style, val);
+        else if (key === 'onclick') node.onclick = val;
+        else if (key === 'checked' || key === 'selected' || key === 'value' || key === 'type' || key === 'placeholder' || key === 'title' || key === 'id') {
+          node[key] = val;
+        } else {
+          node.setAttribute(key, String(val));
+        }
+      }
+    }
+    if (Array.isArray(children)) {
+      for (const ch of children) {
+        if (ch == null || ch === false) continue;
+        node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch);
+      }
+    }
+    return node;
+  }
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  function showPanel(title, bodyHtml) {
-    panel.innerHTML = `
-      <div class="gfh-panel-header">
-        <span>${escapeHtml(title)}</span>
-        <button class="gfh-close-btn" id="gfh-close-panel">×</button>
-      </div>
-      <div>${bodyHtml}</div>
-    `;
+  function showPanel(title, bodyContent) {
+    panel.textContent = '';
+    const closeBtn = el('button', {
+      className: 'gfh-close-btn',
+      id: 'gfh-close-panel',
+      text: '×',
+      onclick: () => panel.classList.remove('open'),
+    });
+    const header = el('div', { className: 'gfh-panel-header' }, [
+      el('span', { text: title }),
+      closeBtn,
+    ]);
+    const body = el('div', {});
+    if (typeof bodyContent === 'string') {
+      body.textContent = bodyContent;
+    } else if (Array.isArray(bodyContent)) {
+      for (const child of bodyContent) {
+        if (child) body.appendChild(child);
+      }
+    } else if (bodyContent) {
+      body.appendChild(bodyContent);
+    }
+    panel.appendChild(header);
+    panel.appendChild(body);
     panel.classList.add('open');
-    document.getElementById('gfh-close-panel').onclick = () => panel.classList.remove('open');
+  }
+
+  function showMessage(title, msg, cls) {
+    showPanel(title, el('div', { className: cls || '', text: msg }));
   }
 
   function showSettings() {
     const mode = getMode();
     const ctxCount = loadCrossPageContext().length;
-    showPanel(
-      'ตั้งค่า Gemini Helper v2',
-      `
-        <div class="gfh-input-group">
-          <label>Gemini API Key (จาก aistudio.google.com)</label>
-          <input type="password" id="gfh-key-input" placeholder="AIza..." value="${escapeHtml(getApiKey())}">
-        </div>
-        <div class="gfh-input-group">
-          <label>โหมดการทำงาน (ไม่กดปุ่ม "ส่ง" เอง)</label>
-          <select id="gfh-mode-select">
-            <option value="select" ${mode === 'select' ? 'selected' : ''}>คลิกเลือก/กรอกให้ + ไฮไลต์</option>
-            <option value="highlight" ${mode === 'highlight' ? 'selected' : ''}>แค่ไฮไลต์ให้ดู (ไม่คลิกแทน)</option>
-          </select>
-        </div>
-        <div class="gfh-input-group">
-          <label>โมเดลหลัก (เร็ว/ประหยัด)</label>
-          <input type="text" id="gfh-model-input" value="${escapeHtml(getPrimaryModel())}">
-        </div>
-        <div class="gfh-input-group">
-          <label>โมเดลตรวจซ้ำ (แม่นขึ้นสำหรับข้อไม่มั่นใจ)</label>
-          <input type="text" id="gfh-verify-model-input" value="${escapeHtml(getVerifyModel())}">
-        </div>
-        <label class="gfh-check-row">
-          <input type="checkbox" id="gfh-auto-verify" ${getAutoVerify() ? 'checked' : ''}>
-          <span>ตรวจซ้ำข้อที่ความมั่นใจต่ำ (low) ด้วยโมเดลใหญ่อัตโนมัติ</span>
-        </label>
-        <label class="gfh-check-row">
-          <input type="checkbox" id="gfh-cross-page" ${getCrossPage() ? 'checked' : ''}>
-          <span>จำบริบทข้ามหน้า (บันทึกไว้แล้ว ${ctxCount} หน้า)</span>
-        </label>
-        <div class="gfh-toolbar">
-          <button class="gfh-mini-btn" id="gfh-clear-ctx">ล้างความจำข้ามหน้า</button>
-          <button class="gfh-mini-btn" id="gfh-clear-marks">ล้างไฮไลต์</button>
-        </div>
-        <button class="gfh-save-btn" id="gfh-save-cfg">บันทึกการตั้งค่า</button>
-      `
-    );
 
-    document.getElementById('gfh-clear-ctx').onclick = () => {
-      clearCrossPageContext();
-      showSettings();
-    };
-    document.getElementById('gfh-clear-marks').onclick = () => {
-      clearPreviousMarks();
-      showPanel('ล้างแล้ว', '<div class="gfh-q-reason">ลบไฮไลต์และป้าย AI ออกจากหน้านี้แล้ว</div>');
-    };
-    document.getElementById('gfh-save-cfg').onclick = () => {
-      setApiKey(document.getElementById('gfh-key-input').value);
-      setMode(document.getElementById('gfh-mode-select').value);
-      setPrimaryModel(document.getElementById('gfh-model-input').value);
-      setVerifyModel(document.getElementById('gfh-verify-model-input').value);
-      setAutoVerify(document.getElementById('gfh-auto-verify').checked);
-      setCrossPage(document.getElementById('gfh-cross-page').checked);
-      showPanel('บันทึกแล้ว', '<div class="gfh-q-ans">พร้อมใช้งาน v2.0! กดปุ่ม "AI หน้านี้" ได้เลยครับ</div>');
-    };
+    const keyInput = el('input', {
+      type: 'password',
+      id: 'gfh-key-input',
+      placeholder: 'AIza...',
+      value: getApiKey(),
+    });
+    const optSelect = el('option', { value: 'select', text: 'คลิกเลือก/กรอกให้ + ไฮไลต์', selected: mode === 'select' });
+    const optHighlight = el('option', { value: 'highlight', text: 'แค่ไฮไลต์ให้ดู (ไม่คลิกแทน)', selected: mode === 'highlight' });
+    const modeSelect = el('select', { id: 'gfh-mode-select' }, [optSelect, optHighlight]);
+    modeSelect.value = mode;
+
+    const modelInput = el('input', { type: 'text', id: 'gfh-model-input', value: getPrimaryModel() });
+    const verifyInput = el('input', { type: 'text', id: 'gfh-verify-model-input', value: getVerifyModel() });
+    const autoVerifyChk = el('input', { type: 'checkbox', id: 'gfh-auto-verify', checked: getAutoVerify() });
+    const crossPageChk = el('input', { type: 'checkbox', id: 'gfh-cross-page', checked: getCrossPage() });
+
+    const clearCtxBtn = el('button', {
+      className: 'gfh-mini-btn',
+      text: 'ล้างความจำข้ามหน้า',
+      onclick: () => {
+        clearCrossPageContext();
+        showSettings();
+      },
+    });
+    const clearMarksBtn = el('button', {
+      className: 'gfh-mini-btn',
+      text: 'ล้างไฮไลต์',
+      onclick: () => {
+        clearPreviousMarks();
+        showMessage('ล้างแล้ว', 'ลบไฮไลต์และป้าย AI ออกจากหน้านี้แล้ว', 'gfh-q-reason');
+      },
+    });
+    const saveBtn = el('button', {
+      className: 'gfh-save-btn',
+      text: 'บันทึกการตั้งค่า',
+      onclick: () => {
+        setApiKey(keyInput.value);
+        setMode(modeSelect.value);
+        setPrimaryModel(modelInput.value);
+        setVerifyModel(verifyInput.value);
+        setAutoVerify(autoVerifyChk.checked);
+        setCrossPage(crossPageChk.checked);
+        showMessage('บันทึกแล้ว', 'พร้อมใช้งาน v2.0.2! กดปุ่ม "AI หน้านี้" ได้เลยครับ', 'gfh-q-ans');
+      },
+    });
+
+    showPanel('ตั้งค่า Gemini Helper v2', [
+      el('div', { className: 'gfh-input-group' }, [
+        el('label', { text: 'Gemini API Key (จาก aistudio.google.com)' }),
+        keyInput,
+      ]),
+      el('div', { className: 'gfh-input-group' }, [
+        el('label', { text: 'โหมดการทำงาน (ไม่กดปุ่ม "ส่ง" เอง)' }),
+        modeSelect,
+      ]),
+      el('div', { className: 'gfh-input-group' }, [
+        el('label', { text: 'โมเดลหลัก (เร็ว/ประหยัด)' }),
+        modelInput,
+      ]),
+      el('div', { className: 'gfh-input-group' }, [
+        el('label', { text: 'โมเดลตรวจซ้ำ (แม่นขึ้นสำหรับข้อไม่มั่นใจ)' }),
+        verifyInput,
+      ]),
+      el('label', { className: 'gfh-check-row' }, [
+        autoVerifyChk,
+        el('span', { text: 'ตรวจซ้ำข้อที่ความมั่นใจต่ำ (low) ด้วยโมเดลใหญ่อัตโนมัติ' }),
+      ]),
+      el('label', { className: 'gfh-check-row' }, [
+        crossPageChk,
+        el('span', { text: `จำบริบทข้ามหน้า (บันทึกไว้แล้ว ${ctxCount} หน้า)` }),
+      ]),
+      el('div', { className: 'gfh-toolbar' }, [clearCtxBtn, clearMarksBtn]),
+      saveBtn,
+    ]);
   }
 
-  cfgBtn.onclick = showSettings;
-  toggleBtn.onclick = () => panel.classList.toggle('open');
+  cfgBtn.onclick = () => {
+    try {
+      showSettings();
+    } catch (err) {
+      alert('GFH Settings Error: ' + (err?.message || err));
+    }
+  };
+  toggleBtn.onclick = () => {
+    try {
+      panel.classList.toggle('open');
+    } catch (err) {
+      alert('GFH Toggle Error: ' + (err?.message || err));
+    }
+  };
 
   // --- Helpers for DOM Extraction ---
   function clearPreviousMarks() {
@@ -991,14 +1060,19 @@
           : '';
     const verifiedTag = ans._model === getVerifyModel() && getVerifyModel() !== getPrimaryModel() ? '✓ตรวจซ้ำ' : '';
 
-    const badge = document.createElement('div');
-    badge.className = `gfh-badge ${conf}`;
-    badge.dataset.q = String(q.id);
-    badge.innerHTML = `
-      <span><b>[${confLabel}${verifiedTag ? ' ' + verifiedTag : ''}]</b> ${imgIcon ? imgIcon + ' | ' : ''}${escapeHtml(reason)}</span>
-      <button class="gfh-recheck-btn" title="วิเคราะห์ข้อนี้ซ้ำด้วยโมเดลใหญ่">เช็กซ้ำ</button>
-    `;
-    const recheckBtn = badge.querySelector('.gfh-recheck-btn');
+    const badge = el('div', { className: `gfh-badge ${conf}`, 'data-q': String(q.id) });
+    const recheckBtn = el('button', {
+      className: 'gfh-recheck-btn',
+      title: 'วิเคราะห์ข้อนี้ซ้ำด้วยโมเดลใหญ่',
+      text: 'เช็กซ้ำ',
+    });
+    const textSpan = el('span', {}, [
+      el('b', { text: `[${confLabel}${verifiedTag ? ' ' + verifiedTag : ''}]` }),
+      ` ${imgIcon ? imgIcon + ' | ' : ''}${reason}`,
+    ]);
+    badge.appendChild(textSpan);
+    badge.appendChild(recheckBtn);
+
     recheckBtn.onclick = async (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -1029,103 +1103,110 @@
     let imgs = 0;
     let firstRiskEl = null;
 
-    const rows = lastQuestions
-      .map((q) => {
-        const ans = lastResultsMap.get(q.id);
-        if (!ans) return '';
-        const conf = normalizeConf(ans.confidence);
-        if (conf === 'high') high += 1;
-        else if (conf === 'medium') {
-          medium += 1;
-          if (!firstRiskEl) firstRiskEl = q.badgeHost;
-        } else {
-          low += 1;
-          if (!firstRiskEl) firstRiskEl = q.badgeHost;
-        }
-        imgs += q.imagesSent;
+    const itemNodes = [];
+    for (const q of lastQuestions) {
+      const ans = lastResultsMap.get(q.id);
+      if (!ans) continue;
+      const conf = normalizeConf(ans.confidence);
+      if (conf === 'high') high += 1;
+      else if (conf === 'medium') {
+        medium += 1;
+        if (!firstRiskEl) firstRiskEl = q.badgeHost;
+      } else {
+        low += 1;
+        if (!firstRiskEl) firstRiskEl = q.badgeHost;
+      }
+      imgs += q.imagesSent;
 
-        const indices = Array.isArray(ans.answerIndices) ? ans.answerIndices.map(Number) : [];
-        const chosen =
-          q.type === 'text'
-            ? ans.textAnswer || ''
-            : q.type === 'dropdown'
-              ? ans.textAnswer || q.options[indices[0]] || ''
-              : indices.map((i) => q.options[i] || `#${i + 1}`).join(', ');
+      const indices = Array.isArray(ans.answerIndices) ? ans.answerIndices.map(Number) : [];
+      const chosen =
+        q.type === 'text'
+          ? ans.textAnswer || ''
+          : q.type === 'dropdown'
+            ? ans.textAnswer || q.options[indices[0]] || ''
+            : indices.map((i) => q.options[i] || `#${i + 1}`).join(', ');
 
-        const dot = conf === 'high' ? '🟢' : conf === 'medium' ? '🟡' : '🔴';
-        return `
-          <div class="gfh-item">
-            <div class="gfh-q-title" data-jump="${q.id}">${dot} ข้อ ${q.id + 1}: ${escapeHtml(q.question.slice(0, 62))}${q.question.length > 62 ? '...' : ''}</div>
-            <div class="gfh-q-ans">→ ${escapeHtml(chosen || '(ไม่ได้เลือก)')}</div>
-            ${q.imagesFailed > 0 ? `<div class="gfh-q-warn">⚠ ดึงรูปไม่ครบ ${q.imagesFailed} รูป</div>` : ''}
-            ${ans.reason ? `<div class="gfh-q-reason">${escapeHtml(ans.reason)}</div>` : ''}
-          </div>
-        `;
-      })
-      .join('');
+      const dot = conf === 'high' ? '🟢' : conf === 'medium' ? '🟡' : '🔴';
+      const titleText = `${dot} ข้อ ${q.id + 1}: ${q.question.slice(0, 62)}${q.question.length > 62 ? '...' : ''}`;
+      itemNodes.push(
+        el('div', { className: 'gfh-item' }, [
+          el('div', {
+            className: 'gfh-q-title',
+            text: titleText,
+            onclick: () => {
+              if (q.badgeHost) q.badgeHost.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            },
+          }),
+          el('div', { className: 'gfh-q-ans', text: `→ ${chosen || '(ไม่ได้เลือก)'}` }),
+          q.imagesFailed > 0
+            ? el('div', { className: 'gfh-q-warn', text: `⚠ ดึงรูปไม่ครบ ${q.imagesFailed} รูป` })
+            : null,
+          ans.reason ? el('div', { className: 'gfh-q-reason', text: ans.reason }) : null,
+        ])
+      );
+    }
 
-    const body = `
-      <div class="gfh-stats">
-        <span class="gfh-pill high">🟢 ${high}</span>
-        <span class="gfh-pill medium">🟡 ${medium}</span>
-        <span class="gfh-pill low">🔴 ${low}</span>
-        ${imgs > 0 ? `<span class="gfh-pill img">📷 ${imgs} รูป</span>` : ''}
-      </div>
-      <div class="gfh-toolbar">
-        ${medium + low > 0 ? '<button class="gfh-mini-btn warn" id="gfh-jump-risk">ไปข้อที่ควรเช็ก</button>' : ''}
-        <button class="gfh-mini-btn" id="gfh-sum-clear">ล้างไฮไลต์</button>
-      </div>
-      ${rows}
-      <div class="gfh-q-reason" style="margin-top:8px;">* ตรวจทานให้ครบก่อนกด "ถัดไป" หรือ "ส่ง" เองนะครับ (แตะหัวข้อเพื่อเลื่อนไปข้อนั้นได้)</div>
-    `;
+    const statsBar = el('div', { className: 'gfh-stats' }, [
+      el('span', { className: 'gfh-pill high', text: `🟢 ${high}` }),
+      el('span', { className: 'gfh-pill medium', text: `🟡 ${medium}` }),
+      el('span', { className: 'gfh-pill low', text: `🔴 ${low}` }),
+      imgs > 0 ? el('span', { className: 'gfh-pill img', text: `📷 ${imgs} รูป` }) : null,
+    ]);
 
-    showPanel(`สรุป ${lastQuestions.length} ข้อ (ยังไม่ส่ง)`, body);
+    const toolbar = el('div', { className: 'gfh-toolbar' }, [
+      medium + low > 0 && firstRiskEl
+        ? el('button', {
+            className: 'gfh-mini-btn warn',
+            text: 'ไปข้อที่ควรเช็ก',
+            onclick: () => firstRiskEl.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+          })
+        : null,
+      el('button', {
+        className: 'gfh-mini-btn',
+        text: 'ล้างไฮไลต์',
+        onclick: () => {
+          clearPreviousMarks();
+          panel.classList.remove('open');
+        },
+      }),
+    ]);
 
-    panel.querySelectorAll('[data-jump]').forEach((el) => {
-      el.onclick = () => {
-        const q = lastQuestions.find((item) => item.id === Number(el.dataset.jump));
-        if (q?.badgeHost) q.badgeHost.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      };
+    const footerNote = el('div', {
+      className: 'gfh-q-reason',
+      style: { marginTop: '8px' },
+      text: '* ตรวจทานให้ครบก่อนกด "ถัดไป" หรือ "ส่ง" เองนะครับ (แตะหัวข้อเพื่อเลื่อนไปข้อนั้นได้)',
     });
 
-    const jumpBtn = document.getElementById('gfh-jump-risk');
-    if (jumpBtn && firstRiskEl) {
-      jumpBtn.onclick = () => firstRiskEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-    const clearBtn = document.getElementById('gfh-sum-clear');
-    if (clearBtn) {
-      clearBtn.onclick = () => {
-        clearPreviousMarks();
-        panel.classList.remove('open');
-      };
-    }
+    showPanel(`สรุป ${lastQuestions.length} ข้อ (ยังไม่ส่ง)`, [statsBar, toolbar, ...itemNodes, footerNote]);
   }
 
   // --- Main Run Action ---
   runBtn.onclick = async () => {
-    if (!getApiKey()) {
-      showSettings();
-      return;
-    }
-
-    const questions = extractQuestions();
-    if (questions.length === 0) {
-      showPanel('ไม่พบคำถาม', '<div>ไม่เจอคำถามในหน้านี้ครับ (ถ้ามีบทความอย่างเดียว ระบบจะจำบริบทไว้ให้หน้าถัดไป)</div>');
-      const ctx = extractPageReadingContext();
-      if (ctx) saveCrossPageContext(ctx);
-      return;
-    }
-
-    // Save any reading passage on this page for future pages
-    const pageCtx = extractPageReadingContext();
-    if (pageCtx) saveCrossPageContext(pageCtx);
-
-    clearPreviousMarks();
-    lastQuestions = questions;
-    lastResultsMap = new Map();
-    runBtn.disabled = true;
-
     try {
+      if (!getApiKey()) {
+        showSettings();
+        return;
+      }
+
+      const questions = extractQuestions();
+      if (questions.length === 0) {
+        showMessage(
+          'ไม่พบคำถาม',
+          'ไม่เจอคำถามในหน้านี้ครับ (ถ้ามีบทความอย่างเดียว ระบบจะจำบริบทไว้ให้หน้าถัดไป)'
+        );
+        const ctx = extractPageReadingContext();
+        if (ctx) saveCrossPageContext(ctx);
+        return;
+      }
+
+      const pageCtx = extractPageReadingContext();
+      if (pageCtx) saveCrossPageContext(pageCtx);
+
+      clearPreviousMarks();
+      lastQuestions = questions;
+      lastResultsMap = new Map();
+      runBtn.disabled = true;
+
       const chunks = chunkQuestions(questions);
       const primaryModel = getPrimaryModel();
 
@@ -1137,7 +1218,6 @@
         }
       }
 
-      // Optional auto-verification pass for low-confidence questions
       if (getAutoVerify() && getVerifyModel() !== primaryModel) {
         const lowQs = questions.filter((q) => {
           const a = lastResultsMap.get(q.id);
@@ -1167,7 +1247,7 @@
 
       renderSummaryPanel();
     } catch (err) {
-      showPanel('เกิดข้อผิดพลาด', `<div class="gfh-q-warn">${escapeHtml(err.message)}</div>`);
+      showMessage('เกิดข้อผิดพลาด', String(err?.message || err), 'gfh-q-warn');
     } finally {
       runBtn.disabled = false;
       runBtn.textContent = 'AI หน้านี้';
