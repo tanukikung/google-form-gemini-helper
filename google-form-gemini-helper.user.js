@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.0.2
+// @version      2.0.3
 // @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, batch chunking, auto-retry, cross-page context memory, confidence scoring, two-tier Gemini model verification, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -893,22 +893,22 @@
     });
   }
 
-  async function callGeminiWithRetry(model, parts, timeoutMs) {
+  async function callGeminiWithRetry(model, parts, timeoutMs, maxRetries = MAX_RETRIES) {
     let lastErr;
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         return await postGeminiRaw(model, parts, timeoutMs);
       } catch (err) {
         lastErr = err;
         const retryable = err.status === 429 || err.status === 408 || (err.status >= 500 && err.status < 600);
-        if (!retryable || attempt === MAX_RETRIES) break;
+        if (!retryable || attempt === maxRetries) break;
         await sleep(1500 * (attempt + 1));
       }
     }
     throw lastErr;
   }
 
-  async function analyzeChunk(questions, model, detailedSingle = false) {
+  async function analyzeChunk(questions, model, detailedSingle = false, options = {}) {
     const imageParts = await buildImagePartsForQuestions(questions);
     const savedContext = loadCrossPageContext();
 
@@ -944,7 +944,9 @@
     instructions.push('\nรายการคำถาม:\n' + JSON.stringify(payloadQuestions, null, 2));
 
     const parts = [{ text: instructions.join('\n') }, ...imageParts];
-    const parsed = await callGeminiWithRetry(model, parts, imageParts.length > 0 ? 60000 : 45000);
+    const timeoutMs = options.timeoutMs ?? (imageParts.length > 0 ? 55000 : 40000);
+    const maxRetries = options.maxRetries ?? MAX_RETRIES;
+    const parsed = await callGeminiWithRetry(model, parts, timeoutMs, maxRetries);
     if (!Array.isArray(parsed)) throw new Error('ผลลัพธ์ไม่ใช่ JSON array');
     return parsed.map((item) => ({ ...item, _model: model }));
   }
@@ -1218,34 +1220,42 @@
         }
       }
 
+      const mode = getMode();
+      for (const q of questions) {
+        const ans = lastResultsMap.get(q.id);
+        if (ans) await applyOneAnswer(q, ans, mode);
+      }
+      renderSummaryPanel();
+
       if (getAutoVerify() && getVerifyModel() !== primaryModel) {
         const lowQs = questions.filter((q) => {
           const a = lastResultsMap.get(q.id);
           return a && normalizeConf(a.confidence) === 'low';
         });
         if (lowQs.length > 0) {
-          runBtn.textContent = `ตรวจซ้ำ ${lowQs.length} ข้อ...`;
           const vChunks = chunkQuestions(lowQs);
-          for (const vc of vChunks) {
+          for (let i = 0; i < vChunks.length; i += 1) {
+            runBtn.textContent = vChunks.length > 1
+              ? `ตรวจซ้ำ ${i + 1}/${vChunks.length}...`
+              : `ตรวจซ้ำ ${lowQs.length} ข้อ...`;
             try {
-              const verified = await analyzeChunk(vc, getVerifyModel(), true);
+              const verified = await analyzeChunk(vChunks[i], getVerifyModel(), true, {
+                maxRetries: 0,
+                timeoutMs: 25000,
+              });
               for (const a of verified) {
-                lastResultsMap.set(Number(a.id), a);
+                const id = Number(a.id);
+                lastResultsMap.set(id, a);
+                const targetQ = questions.find((q) => q.id === id);
+                if (targetQ) await applyOneAnswer(targetQ, a, mode);
               }
+              renderSummaryPanel();
             } catch {
-              // Keep primary answer if verify pass fails
+              // Keep primary answer if verify pass fails/times out
             }
           }
         }
       }
-
-      const mode = getMode();
-      for (const q of questions) {
-        const ans = lastResultsMap.get(q.id);
-        if (ans) await applyOneAnswer(q, ans, mode);
-      }
-
-      renderSummaryPanel();
     } catch (err) {
       showMessage('เกิดข้อผิดพลาด', String(err?.message || err), 'gfh-q-warn');
     } finally {
