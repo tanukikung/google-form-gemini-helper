@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.2.0
-// @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, model fallback, cross-page context memory, confidence scoring, Gemini Helium default, and never auto-submits.
+// @version      2.3.0
+// @description  Fast Google Form helper for Android/Desktop: smart ranked Gemini cooldown routing (no ping), parallel chunking with live rendering, CoT steps, full question types + images, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -22,8 +22,14 @@
 
   try {
 
-  const SCRIPT_VERSION = '2.2.0';
-  const FALLBACK_MODELS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  const SCRIPT_VERSION = '2.3.0';
+  const FALLBACK_MODELS = [
+    'gemini-helium',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+  ];
 
   // --- Config & Defaults ---
   const KEYS = {
@@ -33,6 +39,7 @@
     mode: 'gfh_mode', // 'select' | 'highlight'
     autoVerify: 'gfh_auto_verify',
     crossPage: 'gfh_cross_page',
+    cooldowns: 'gfh_model_cooldowns',
   };
 
   const DEFAULTS = {
@@ -47,7 +54,8 @@
   const IMG_JPEG_QUALITY = 0.82;
   const MAX_IMAGES_PER_CHUNK = 4;
   const MAX_QUESTIONS_PER_CHUNK = 4;
-  const MAX_RETRIES = 2;
+  const MAX_PARALLEL_CHUNKS = 2;
+  const MAX_RETRIES = 0;
 
   const getApiKey = () => GM_getValue(KEYS.api, '').trim();
   const setApiKey = (v) => GM_setValue(KEYS.api, (v || '').trim());
@@ -953,8 +961,48 @@
     });
   }
 
+  function loadCooldowns() {
+    try {
+      const raw = GM_getValue(KEYS.cooldowns, '{}');
+      const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function markCooldown(model, status) {
+    let ms = 0;
+    if (status === 503 || status === 500 || status === 408) ms = 2 * 60 * 1000;
+    else if (status === 429) ms = 60 * 1000;
+    else if (status === 400 || status === 404) ms = 10 * 60 * 1000;
+    if (ms <= 0) return;
+    try {
+      const map = loadCooldowns();
+      map[model] = Date.now() + ms;
+      GM_setValue(KEYS.cooldowns, JSON.stringify(map));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function buildOrderedChain(primaryModel) {
+    const unique = Array.from(new Set([primaryModel, ...FALLBACK_MODELS]));
+    const cooldowns = loadCooldowns();
+    const now = Date.now();
+    const ready = [];
+    const cooling = [];
+    for (const m of unique) {
+      const until = Number(cooldowns[m] || 0);
+      if (until > now) cooling.push({ model: m, until });
+      else ready.push(m);
+    }
+    cooling.sort((a, b) => a.until - b.until);
+    return [...ready, ...cooling.map((c) => c.model)];
+  }
+
   async function callGeminiWithRetry(primaryModel, parts, timeoutMs, maxRetries = MAX_RETRIES) {
-    const chain = Array.from(new Set([primaryModel, ...FALLBACK_MODELS]));
+    const chain = buildOrderedChain(primaryModel);
     let lastErr;
 
     for (let mIdx = 0; mIdx < chain.length; mIdx += 1) {
@@ -966,9 +1014,10 @@
           return { parsed: result, usedModel: model };
         } catch (err) {
           lastErr = err;
-          const retryableSame = err.status === 429 || err.status === 408 || (err.status >= 500 && err.status < 600);
-          if (!retryableSame || attempt === tries) break;
-          await sleep(1200 * (attempt + 1));
+          if (err.status === 503 || err.status === 429 || err.status === 408 || err.status === 400 || err.status === 404 || err.status >= 500) {
+            markCooldown(model, err.status);
+          }
+          if (attempt === tries) break;
         }
       }
       const canFallback =
@@ -999,18 +1048,18 @@
     const instructions = [
       'คุณเป็นผู้เชี่ยวชาญในการวิเคราะห์โจทย์และแบบฝึกหัดอย่างละเอียดแม่นยำ',
       'อ่านข้อความ/ตัวเลข/สูตร/กราฟในรูปภาพที่แนบมาตามป้าย [รูปโจทย์ของข้อ id=...] และ [รูปตัวเลือกที่ Y ของข้อ id=...]',
-      'สำคัญมาก: ต้องเขียนวิธีคิดลงในช่อง "steps" ให้เสร็จสมบูรณ์และตรวจคำตอบซ้ำ (เช่น แทนค่ากลับ) ก่อนเลือก "answerIndices" เสมอ ห้ามเดาคำตอบก่อนคำนวณ',
+      'สำคัญ: ต้องคิดสั้นกระชับลงใน "steps" และตรวจคำตอบซ้ำก่อนเลือก "answerIndices" เสมอ',
       'ตอบกลับเป็น JSON array เท่านั้น ตามลำดับฟิลด์นี้:',
       '[{"id": number, "steps": string, "answerIndices": number[], "textAnswer": string, "confidence": "high"|"medium"|"low", "reason": string}]',
       'กติกา:',
-      '- steps: แสดงวิธีคิดทีละขั้นเป็นตัวเลข/สมการจริง พร้อมบรรทัดตรวจคำตอบ (verify)',
+      '- steps: เขียนสมการ/เหตุผลกระชับไม่เกิน 1-2 บรรทัด พร้อมตรวจคำตอบสั้นๆ',
       '- type "radio" หรือ "dropdown": ใส่ดัชนี 0-based ของตัวเลือกที่ตรงกับผลลัพธ์ใน steps เพียง 1 ค่า (ถ้าเป็น dropdown ให้ใส่ข้อความตัวเลือกนั้นใน textAnswer ด้วย)',
       '- type "checkbox": ใส่ดัชนี 0-based ของตัวเลือกที่ถูกทั้งหมดใน answerIndices',
       '- type "text": ใส่คำตอบที่ถูกต้องและกระชับใน textAnswer และให้ answerIndices เป็น []',
-      '- confidence: ให้ตอบ "medium" เมื่อเป็นโจทย์คำนวณหลายขั้นตอนหรือมีรูปซับซ้อน, "low" เมื่อไม่แน่ใจ/ข้อมูลไม่ครบ/รูปอ่านยาก, และ "high" เฉพาะเมื่อตรวจทานคำตอบแล้วยืนยันได้ชัดเจน',
+      '- confidence: "medium" สำหรับคำนวณหลายขั้น/รูปซับซ้อน, "low" เมื่อไม่แน่ใจ/ข้อมูลไม่ครบ, "high" เฉพาะเมื่อยืนยันชัดเจน',
       detailedSingle
-        ? '- reason: สรุปวิธีคิดและผลตรวจคำตอบภาษาไทยให้ชัดเจน 2-3 ประโยค'
-        : '- reason: สรุปเหตุผลและผลลัพธ์ภาษาไทยสั้นๆ 1 ประโยค',
+        ? '- reason: สรุปวิธีคิดภาษาไทยชัดเจน 2 ประโยค'
+        : '- reason: สรุปเหตุผลภาษาไทยสั้นๆ 1 ประโยค',
     ];
 
     if (savedContext.length > 0) {
@@ -1021,7 +1070,7 @@
     instructions.push('\nรายการคำถาม:\n' + JSON.stringify(payloadQuestions, null, 2));
 
     const parts = [{ text: instructions.join('\n') }, ...imageParts];
-    const timeoutMs = options.timeoutMs ?? (imageParts.length > 0 ? 55000 : 40000);
+    const timeoutMs = options.timeoutMs ?? (imageParts.length > 0 ? 35000 : 25000);
     const maxRetries = options.maxRetries ?? MAX_RETRIES;
     const { parsed, usedModel } = await callGeminiWithRetry(model, parts, timeoutMs, maxRetries);
     if (!Array.isArray(parsed)) throw new Error('ผลลัพธ์ไม่ใช่ JSON array');
@@ -1288,19 +1337,44 @@
 
       const chunks = chunkQuestions(questions);
       const primaryModel = getPrimaryModel();
+      const mode = getMode();
+      let completedChunks = 0;
+      let nextChunkIdx = 0;
+      let firstFatalErr = null;
 
-      for (let i = 0; i < chunks.length; i += 1) {
-        runBtn.textContent = chunks.length > 1 ? `คิด ${i + 1}/${chunks.length}...` : 'กำลังคิด...';
-        const answers = await analyzeChunk(chunks[i], primaryModel, false);
-        for (const a of answers) {
-          lastResultsMap.set(Number(a.id), a);
+      async function processChunkWorker() {
+        while (nextChunkIdx < chunks.length) {
+          const myIdx = nextChunkIdx;
+          nextChunkIdx += 1;
+          const chunk = chunks[myIdx];
+          try {
+            const answers = await analyzeChunk(chunk, primaryModel, false);
+            for (const a of answers) {
+              const id = Number(a.id);
+              lastResultsMap.set(id, a);
+              const targetQ = questions.find((q) => q.id === id);
+              if (targetQ) await applyOneAnswer(targetQ, a, mode);
+            }
+            completedChunks += 1;
+            runBtn.textContent = `เสร็จ ${completedChunks}/${chunks.length}...`;
+            renderSummaryPanel();
+          } catch (err) {
+            if (!firstFatalErr) firstFatalErr = err;
+            completedChunks += 1;
+          }
         }
       }
 
-      const mode = getMode();
-      for (const q of questions) {
-        const ans = lastResultsMap.get(q.id);
-        if (ans) await applyOneAnswer(q, ans, mode);
+      runBtn.textContent = chunks.length > 1 ? `กำลังคิด 0/${chunks.length}...` : 'กำลังคิด...';
+      const workerCount = Math.min(MAX_PARALLEL_CHUNKS, chunks.length);
+      const workers = [];
+      for (let w = 0; w < workerCount; w += 1) {
+        workers.push(processChunkWorker());
+      }
+      await Promise.all(workers);
+
+      if (lastResultsMap.size === 0 && firstFatalErr) {
+        throw firstFatalErr;
       }
       renderSummaryPanel();
 
