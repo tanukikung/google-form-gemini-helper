@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.0.3
+// @version      2.0.4
 // @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, batch chunking, auto-retry, cross-page context memory, confidence scoring, two-tier Gemini model verification, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -922,18 +922,20 @@
     }));
 
     const instructions = [
-      'คุณเป็นผู้เชี่ยวชาญในการวิเคราะห์โจทย์ข้อสอบและแบบฝึกหัดอย่างละเอียดแม่นยำ',
-      'ให้คิดอย่างรอบคอบ ตรวจสอบตัวเลือกทุกข้อ และอ่านข้อความ/ตัวเลข/สูตร/กราฟในรูปภาพที่แนบมาตามป้าย [รูปโจทย์ของข้อ id=...] และ [รูปตัวเลือกที่ Y ของข้อ id=...]',
-      'ตอบกลับเป็น JSON array เท่านั้น ตามโครงสร้างนี้:',
-      '[{"id": number, "answerIndices": number[], "textAnswer": string, "confidence": "high"|"medium"|"low", "reason": string}]',
+      'คุณเป็นผู้เชี่ยวชาญในการวิเคราะห์โจทย์และแบบฝึกหัดอย่างละเอียดแม่นยำ',
+      'อ่านข้อความ/ตัวเลข/สูตร/กราฟในรูปภาพที่แนบมาตามป้าย [รูปโจทย์ของข้อ id=...] และ [รูปตัวเลือกที่ Y ของข้อ id=...]',
+      'สำคัญมาก: ต้องเขียนวิธีคิดลงในช่อง "steps" ให้เสร็จสมบูรณ์และตรวจคำตอบซ้ำ (เช่น แทนค่ากลับ) ก่อนเลือก "answerIndices" เสมอ ห้ามเดาคำตอบก่อนคำนวณ',
+      'ตอบกลับเป็น JSON array เท่านั้น ตามลำดับฟิลด์นี้:',
+      '[{"id": number, "steps": string, "answerIndices": number[], "textAnswer": string, "confidence": "high"|"medium"|"low", "reason": string}]',
       'กติกา:',
-      '- type "radio" หรือ "dropdown": ใส่ดัชนี 0-based ของตัวเลือกที่ถูกที่สุดเพียง 1 ค่าใน answerIndices (ถ้าเป็น dropdown ให้ใส่ข้อความตัวเลือกนั้นใน textAnswer ด้วย)',
+      '- steps: แสดงวิธีคิดทีละขั้นเป็นตัวเลข/สมการจริง พร้อมบรรทัดตรวจคำตอบ (verify)',
+      '- type "radio" หรือ "dropdown": ใส่ดัชนี 0-based ของตัวเลือกที่ตรงกับผลลัพธ์ใน steps เพียง 1 ค่า (ถ้าเป็น dropdown ให้ใส่ข้อความตัวเลือกนั้นใน textAnswer ด้วย)',
       '- type "checkbox": ใส่ดัชนี 0-based ของตัวเลือกที่ถูกทั้งหมดใน answerIndices',
       '- type "text": ใส่คำตอบที่ถูกต้องและกระชับใน textAnswer และให้ answerIndices เป็น []',
-      '- confidence: "high" เมื่อมั่นใจมาก, "medium" เมื่อพอเดาได้แต่ควรเช็ก, "low" เมื่อไม่แน่ใจ/ข้อมูลไม่ครบ/รูปอ่านยาก',
+      '- confidence: ให้ตอบ "medium" เมื่อเป็นโจทย์คำนวณหลายขั้นตอนหรือมีรูปซับซ้อน, "low" เมื่อไม่แน่ใจ/ข้อมูลไม่ครบ/รูปอ่านยาก, และ "high" เฉพาะเมื่อตรวจทานคำตอบแล้วยืนยันได้ชัดเจน',
       detailedSingle
-        ? '- reason: อธิบายวิธีคิดและเหตุผลภาษาไทยให้ชัดเจน กระชับ 2-3 ประโยค'
-        : '- reason: อธิบายเหตุผลภาษาไทยสั้นๆ 1 ประโยค',
+        ? '- reason: สรุปวิธีคิดและผลตรวจคำตอบภาษาไทยให้ชัดเจน 2-3 ประโยค'
+        : '- reason: สรุปเหตุผลและผลลัพธ์ภาษาไทยสั้นๆ 1 ประโยค',
     ];
 
     if (savedContext.length > 0) {
