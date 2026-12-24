@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.1.2
-// @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, cross-page context memory, confidence scoring, Gemini 3.8 Flash default, and never auto-submits.
+// @version      2.2.0
+// @description  Full-featured Google Form helper for Android/Desktop: supports radio/checkbox/text/dropdown/scale/grid/image options, CoT steps, batch chunking, auto-retry, model fallback, cross-page context memory, confidence scoring, Gemini Helium default, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -22,7 +22,8 @@
 
   try {
 
-  const SCRIPT_VERSION = '2.1.2';
+  const SCRIPT_VERSION = '2.2.0';
+  const FALLBACK_MODELS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 
   // --- Config & Defaults ---
   const KEYS = {
@@ -35,7 +36,7 @@
   };
 
   const DEFAULTS = {
-    modelPrimary: 'gemini-3.8-flash',
+    modelPrimary: 'gemini-helium',
     modelVerify: 'gemini-3.8-flash',
     mode: 'select',
     autoVerify: false,
@@ -891,6 +892,15 @@
       },
     };
 
+    const generationConfig = {
+      maxOutputTokens: 8192,
+      responseMimeType: 'application/json',
+      responseSchema,
+    };
+    if (!/^gemini-(helium|4)/i.test(model)) {
+      generationConfig.temperature = 0.1;
+    }
+
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
         method: 'POST',
@@ -898,17 +908,12 @@
         headers: { 'Content-Type': 'application/json' },
         data: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 8192,
-            responseMimeType: 'application/json',
-            responseSchema,
-          },
+          generationConfig,
         }),
         timeout: timeoutMs,
         onload(res) {
           if (res.status < 200 || res.status >= 300) {
-            const err = new Error(`HTTP ${res.status}: ${res.responseText.slice(0, 180)}`);
+            const err = new Error(`[${model}] HTTP ${res.status}: ${res.responseText.slice(0, 180)}`);
             err.status = res.status;
             reject(err);
             return;
@@ -917,7 +922,7 @@
             const data = JSON.parse(res.responseText);
             const candidate = data?.candidates?.[0];
             if (candidate?.finishReason === 'MAX_TOKENS') {
-              const truncErr = new Error('คำตอบยาวเกินขีดจำกัด (MAX_TOKENS)');
+              const truncErr = new Error(`[${model}] คำตอบยาวเกินขีดจำกัด (MAX_TOKENS)`);
               truncErr.status = 500;
               reject(truncErr);
               return;
@@ -930,12 +935,17 @@
               .trim();
             resolve(parseJsonSafely(rawText));
           } catch (err) {
-            reject(new Error(`อ่านคำตอบ AI ไม่ได้: ${err.message}`));
+            reject(new Error(`[${model}] อ่านคำตอบ AI ไม่ได้: ${err.message}`));
           }
         },
-        onerror: () => reject(new Error('เชื่อมต่อ Gemini API ไม่สำเร็จ')),
+        onerror: (e) => {
+          const detail = e?.error || e?.statusText || (e?.status ? `status ${e.status}` : 'network/CORS');
+          const err = new Error(`[${model}] เชื่อมต่อ Gemini API ไม่สำเร็จ (${detail})`);
+          err.status = 0;
+          reject(err);
+        },
         ontimeout: () => {
-          const err = new Error('หมดเวลารอ Gemini API');
+          const err = new Error(`[${model}] หมดเวลารอ Gemini API`);
           err.status = 408;
           reject(err);
         },
@@ -943,17 +953,32 @@
     });
   }
 
-  async function callGeminiWithRetry(model, parts, timeoutMs, maxRetries = MAX_RETRIES) {
+  async function callGeminiWithRetry(primaryModel, parts, timeoutMs, maxRetries = MAX_RETRIES) {
+    const chain = Array.from(new Set([primaryModel, ...FALLBACK_MODELS]));
     let lastErr;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      try {
-        return await postGeminiRaw(model, parts, timeoutMs);
-      } catch (err) {
-        lastErr = err;
-        const retryable = err.status === 429 || err.status === 408 || (err.status >= 500 && err.status < 600);
-        if (!retryable || attempt === maxRetries) break;
-        await sleep(1500 * (attempt + 1));
+
+    for (let mIdx = 0; mIdx < chain.length; mIdx += 1) {
+      const model = chain[mIdx];
+      const tries = mIdx === 0 ? maxRetries : 0;
+      for (let attempt = 0; attempt <= tries; attempt += 1) {
+        try {
+          const result = await postGeminiRaw(model, parts, timeoutMs);
+          return { parsed: result, usedModel: model };
+        } catch (err) {
+          lastErr = err;
+          const retryableSame = err.status === 429 || err.status === 408 || (err.status >= 500 && err.status < 600);
+          if (!retryableSame || attempt === tries) break;
+          await sleep(1200 * (attempt + 1));
+        }
       }
+      const canFallback =
+        lastErr.status === 0 ||
+        lastErr.status === 400 ||
+        lastErr.status === 404 ||
+        lastErr.status === 408 ||
+        lastErr.status === 429 ||
+        (lastErr.status >= 500 && lastErr.status < 600);
+      if (!canFallback) break;
     }
     throw lastErr;
   }
@@ -998,9 +1023,9 @@
     const parts = [{ text: instructions.join('\n') }, ...imageParts];
     const timeoutMs = options.timeoutMs ?? (imageParts.length > 0 ? 55000 : 40000);
     const maxRetries = options.maxRetries ?? MAX_RETRIES;
-    const parsed = await callGeminiWithRetry(model, parts, timeoutMs, maxRetries);
+    const { parsed, usedModel } = await callGeminiWithRetry(model, parts, timeoutMs, maxRetries);
     if (!Array.isArray(parsed)) throw new Error('ผลลัพธ์ไม่ใช่ JSON array');
-    return parsed.map((item) => ({ ...item, _model: model }));
+    return parsed.map((item) => ({ ...item, _model: usedModel }));
   }
 
   // --- DOM Interaction Helpers (NO Next/Submit!) ---
