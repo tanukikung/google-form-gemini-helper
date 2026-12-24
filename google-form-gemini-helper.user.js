@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Google Form Gemini Helper v2 (High Accuracy, No Auto-Submit)
 // @namespace    http://tampermonkey.net/
-// @version      2.3.0
-// @description  Fast Google Form helper for Android/Desktop: smart ranked Gemini cooldown routing (no ping), parallel chunking with live rendering, CoT steps, full question types + images, and never auto-submits.
+// @version      2.3.1
+// @description  Fast Google Form helper for Android/Desktop: smart ranked Gemini cooldown routing (no ping), parallel chunking with live rendering, CoT steps, full question types + images, skips personal info fields, and never auto-submits.
 // @match        https://docs.google.com/forms/*
 // @updateURL    https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/tanukikung/google-form-gemini-helper/main/google-form-gemini-helper.user.js
@@ -22,7 +22,7 @@
 
   try {
 
-  const SCRIPT_VERSION = '2.3.0';
+  const SCRIPT_VERSION = '2.3.1';
   const FALLBACK_MODELS = [
     'gemini-helium',
     'gemini-3.8-flash',
@@ -1057,6 +1057,7 @@
       '- type "checkbox": ใส่ดัชนี 0-based ของตัวเลือกที่ถูกทั้งหมดใน answerIndices',
       '- type "text": ใส่คำตอบที่ถูกต้องและกระชับใน textAnswer และให้ answerIndices เป็น []',
       '- confidence: "medium" สำหรับคำนวณหลายขั้น/รูปซับซ้อน, "low" เมื่อไม่แน่ใจ/ข้อมูลไม่ครบ, "high" เฉพาะเมื่อยืนยันชัดเจน',
+      '- สำคัญมาก: ถ้าข้อไหนถามข้อมูลส่วนตัว/ข้อมูลเฉพาะของผู้กรอก (เช่น ชื่อ-สกุล, รหัส/เลขประจำตัว, เพศ, อายุ, ระดับชั้น, ห้อง, อีเมล, เบอร์โทร, วันเกิด) ให้ตอบ answerIndices เป็น [], textAnswer เป็น "", confidence เป็น "low", และ reason เป็น "ข้อมูลส่วนตัว — กรุณากรอก/เลือกเอง" ห้ามเดาหรือใส่ high เด็ดขาด',
       detailedSingle
         ? '- reason: สรุปวิธีคิดภาษาไทยชัดเจน 2 ประโยค'
         : '- reason: สรุปเหตุผลภาษาไทยสั้นๆ 1 ประโยค',
@@ -1135,9 +1136,10 @@
 
   async function applyOneAnswer(q, ans, mode) {
     clearQuestionMarks(q);
-    const conf = normalizeConf(ans.confidence);
-    const hlClass = `gfh-hl-${conf}`;
     const indices = Array.isArray(ans.answerIndices) ? ans.answerIndices.map(Number) : [];
+    const hasSelection = indices.length > 0 || Boolean(String(ans.textAnswer || '').trim());
+    const conf = hasSelection ? normalizeConf(ans.confidence) : 'low';
+    const hlClass = `gfh-hl-${conf}`;
     const reason = ans.reason || '';
     const shouldClick = mode === 'select';
     let chosenLabel = '';
